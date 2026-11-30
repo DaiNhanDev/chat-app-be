@@ -66,7 +66,8 @@ jobs:
           JWT_SECRET: ${{ secrets.JWT_SECRET }}
           JWT_SALT_ROUNDS: ${{ vars.JWT_SALT_ROUNDS }}
           SHUTDOWN_TIMEOUT_MS: ${{ vars.SHUTDOWN_TIMEOUT_MS }}
-          PUBLIC_URL: ${{ vars.PUBLIC_URL }}
+          PUBLIC_URL: ${{ vars.PUBLIC_URL || 'https://chat-app-api.ncjscs.com' }}
+          UPLOAD_DIRECTORY: ${{ vars.UPLOAD_DIRECTORY }}
           SWAGGER_SERVER: ${{ vars.SWAGGER_SERVER }}
           LOG_LEVEL: ${{ vars.LOG_LEVEL }}
           FIREBASE_PROJECT_ID: ${{ vars.FIREBASE_PROJECT_ID }}

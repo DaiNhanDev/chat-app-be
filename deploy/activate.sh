@@ -51,8 +51,9 @@ npm ci --omit=dev --no-audit --no-fund
 # Load the same file that PM2 will use for this release.
 echo 'Checking runtime configuration and MongoDB'
 port=$(DOTENV_CONFIG_PATH="$release/.env" DOTENV_CONFIG_OVERRIDE=true node <<'NODE'
-const { accessSync, constants } = require('node:fs');
+const { accessSync, constants, mkdirSync } = require('node:fs');
 const { env } = require('./dist/configs/env.config');
+const { imageDirectory, imageStagingDirectory, imagePublicOrigin } = require('./dist/configs/chat-upload.config');
 const { conversationLink } = require('./dist/services/push.service');
 const { firebaseDatabase } = require('./dist/configs/firebase.config');
 const { MongoClient } = require('mongoose').mongo;
@@ -72,6 +73,17 @@ const { MongoClient } = require('mongoose').mongo;
     firebaseDatabase();
   } catch {
     console.error('Check FIREBASE_PROJECT_ID, FIREBASE_DATABASE_URL, GOOGLE_APPLICATION_CREDENTIALS and PWA_BASE_URL');
+    process.exitCode = 1;
+    return;
+  }
+  try {
+    imagePublicOrigin();
+    mkdirSync(imageDirectory, { recursive: true });
+    mkdirSync(imageStagingDirectory, { recursive: true, mode: 0o700 });
+    accessSync(imageDirectory, constants.W_OK);
+    accessSync(imageStagingDirectory, constants.W_OK);
+  } catch {
+    console.error('Check PUBLIC_URL and write permissions for UPLOAD_DIRECTORY');
     process.exitCode = 1;
     return;
   }

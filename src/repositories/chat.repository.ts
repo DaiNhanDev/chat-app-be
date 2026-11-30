@@ -1,5 +1,11 @@
 import { Database, ServerValue } from 'firebase-admin/database';
-import { ChatRoom, SavedMessage, SendMessageInput, StoredMessage } from 'src/types/chat';
+import {
+  ChatRoom,
+  MessageImage,
+  SavedMessage,
+  SendMessageInput,
+  StoredMessage,
+} from 'src/types/chat';
 import { ConflictRequestError, ForbiddenError, NotFoundError } from 'src/utils/error.response';
 import { ERROR_MESSAGE } from 'src/constants/error.message';
 import { roomReadSummary } from 'src/utils/chat-read-state';
@@ -15,10 +21,14 @@ const recipients = (room: ChatRoom, uid: string): string[] =>
     .filter(([memberId, active]) => active === true && memberId !== uid)
     .map(([memberId]) => memberId);
 
-const checkMembership = (room: ChatRoom | null, uid: string) => {
-  if (!room?.info) throw new NotFoundError();
-  if (!isMember(room, uid)) throw new ForbiddenError(ERROR_MESSAGE.PERMISSION_DENIED);
-};
+function checkMembership(
+  info: ChatRoom['info'] | null | undefined,
+  uid: string,
+): asserts info is ChatRoom['info'] {
+  if (!info) throw new NotFoundError();
+  if (entry(info.memberIds, uid) !== true)
+    throw new ForbiddenError(ERROR_MESSAGE.PERMISSION_DENIED);
+}
 
 function latestMessage(messages: Record<string, StoredMessage>) {
   let latest: { id: string; message: StoredMessage } | undefined;
@@ -37,9 +47,19 @@ function latestMessage(messages: Record<string, StoredMessage>) {
 export class ChatRepository {
   constructor(private readonly database: () => Database) {}
 
-  async save(conversationId: string, uid: string, input: SendMessageInput): Promise<SavedMessage> {
+  async requireRoomMember(conversationId: string, uid: string): Promise<void> {
+    const info = (await this.database().ref(`rooms/${conversationId}/info`).get()).val() as
+      ChatRoom['info'] | null;
+    checkMembership(info, uid);
+  }
+
+  async save(
+    conversationId: string,
+    uid: string,
+    input: SendMessageInput & { image?: MessageImage },
+  ): Promise<SavedMessage> {
     const roomRef = this.database().ref(`rooms/${conversationId}`);
-    checkMembership((await roomRef.get()).val(), uid);
+    checkMembership((await roomRef.get()).val()?.info, uid);
 
     // A single CAS covers membership, deduplication, the message and all preview fields.
     // Plain multi-location update() cannot conditionally insert an idempotency key.
@@ -72,6 +92,7 @@ export class ChatRepository {
               text: input.text,
               createdAt: ServerValue.TIMESTAMP,
               sequence,
+              ...(input.image && { image: input.image }),
             },
           },
           info: {
@@ -90,7 +111,7 @@ export class ChatRepository {
       false,
     );
     const room: ChatRoom = result.snapshot.val();
-    checkMembership(room, uid);
+    checkMembership(room?.info, uid);
     if (entry(room.deletedMessages, input.clientMessageId)) {
       throw new ConflictRequestError(
         ERROR_MESSAGE.MESSAGE_DELETED,
@@ -98,7 +119,12 @@ export class ChatRepository {
       );
     }
     const message = entry(room.messages, input.clientMessageId);
-    if (message && (message.senderId !== uid || message.text !== input.text)) {
+    if (
+      message &&
+      (message.senderId !== uid ||
+        message.text !== input.text ||
+        message.image?.id !== input.image?.id)
+    ) {
       throw new ConflictRequestError(
         ERROR_MESSAGE.IDEMPOTENCY_CONFLICT,
         'clientMessageId has already been used for another message',
@@ -108,7 +134,11 @@ export class ChatRepository {
       throw new Error('Message transaction did not return a committed message');
     }
     return {
-      message: { id: input.clientMessageId, ...message },
+      message: {
+        id: input.clientMessageId,
+        ...message,
+        ...(message.likes && { likes: { ...message.likes } }),
+      },
       duplicate: !result.committed,
       recipientIds: recipients(room, uid),
     };
@@ -116,7 +146,7 @@ export class ChatRepository {
 
   async deleteMessage(conversationId: string, uid: string, messageId: string): Promise<void> {
     const roomRef = this.database().ref(`rooms/${conversationId}`);
-    checkMembership((await roomRef.get()).val(), uid);
+    checkMembership((await roomRef.get()).val()?.info, uid);
 
     const result = await roomRef.transaction(
       (current: ChatRoom | null) => {
@@ -159,7 +189,7 @@ export class ChatRepository {
       false,
     );
     const room: ChatRoom = result.snapshot.val();
-    checkMembership(room, uid);
+    checkMembership(room?.info, uid);
     const deletedBy = entry(room.deletedMessages, messageId);
     const owner = deletedBy ?? entry(room.messages, messageId)?.senderId;
     if (owner === undefined)
@@ -168,9 +198,48 @@ export class ChatRepository {
     if (deletedBy !== uid) throw new Error('Message deletion did not commit');
   }
 
+  async setMessageLike(conversationId: string, uid: string, messageId: string, liked: boolean) {
+    const roomRef = this.database().ref(`rooms/${conversationId}`);
+    checkMembership((await roomRef.get()).val()?.info, uid);
+
+    const result = await roomRef.transaction(
+      (current: ChatRoom | null) => {
+        if (current === null) return null;
+        if (!isMember(current, uid)) return undefined;
+        const message = entry(current.messages, messageId);
+        if (!message || message.senderId === uid) return undefined;
+        const alreadyLiked = entry(message.likes, uid) === true;
+        if (alreadyLiked === liked) return undefined;
+
+        const likes = { ...message.likes };
+        if (liked) likes[uid] = true;
+        else delete likes[uid];
+
+        return {
+          ...current,
+          messages: {
+            ...current.messages,
+            [messageId]: { ...message, likes },
+          },
+        };
+      },
+      undefined,
+      false,
+    );
+    const room: ChatRoom = result.snapshot.val();
+    checkMembership(room?.info, uid);
+    const message = entry(room.messages, messageId);
+    if (!message) throw new NotFoundError(ERROR_MESSAGE.MESSAGE_NOT_FOUND, 'Message not found');
+    if (message.senderId === uid) throw new ForbiddenError(ERROR_MESSAGE.PERMISSION_DENIED);
+    const isLiked = entry(message.likes, uid) === true;
+    if (isLiked !== liked) throw new Error('Message like update did not commit');
+
+    return { messageId, liked: isLiked, likeCount: Object.keys(message.likes ?? {}).length };
+  }
+
   async markRead(conversationId: string, uid: string, messageId: string) {
     const roomRef = this.database().ref(`rooms/${conversationId}`);
-    checkMembership((await roomRef.get()).val(), uid);
+    checkMembership((await roomRef.get()).val()?.info, uid);
     const result = await roomRef.transaction(
       (current: ChatRoom | null) => {
         if (current === null) return null;
@@ -196,7 +265,7 @@ export class ChatRepository {
       false,
     );
     const room: ChatRoom = result.snapshot.val();
-    checkMembership(room, uid);
+    checkMembership(room?.info, uid);
     if (!entry(room.messages, messageId))
       throw new NotFoundError(ERROR_MESSAGE.MESSAGE_NOT_FOUND, 'Message not found');
     return { conversationId, ...roomReadSummary(room.info, uid) };

@@ -1,4 +1,5 @@
-import { id, operation, ref, query, responses } from 'src/openapi/helpers';
+import { MAX_MESSAGE_IMAGE_BYTES, MESSAGE_IMAGE_CONTENT_TYPES } from 'src/constants/chat-image';
+import { id, operation, ref, query, reply, responses } from 'src/openapi/helpers';
 
 const message = {
   type: 'object',
@@ -9,6 +10,22 @@ const message = {
     text: { type: 'string' },
     createdAt: { type: 'integer', description: 'RTDB server timestamp (milliseconds)' },
     sequence: { type: 'integer', minimum: 1, description: 'Thứ tự ghi do server cấp cho tin mới.' },
+    image: {
+      type: 'object',
+      required: ['id', 'contentType', 'size', 'url'],
+      properties: {
+        id: { type: 'string' },
+        contentType: { type: 'string', enum: [...MESSAGE_IMAGE_CONTENT_TYPES] },
+        size: { type: 'integer', minimum: 1, maximum: MAX_MESSAGE_IMAGE_BYTES },
+        url: { type: 'string', format: 'uri', description: 'URL công khai của ảnh.' },
+      },
+      description: 'Có khi tin có ảnh. FE dùng image.url để hiển thị trực tiếp.',
+    },
+    likes: {
+      type: 'object',
+      description: 'Map UID chat của các thành viên đã Like. Bỏ qua nếu chưa có lượt Like.',
+      additionalProperties: { type: 'boolean', enum: [true] },
+    },
   },
 };
 const savedMessage = {
@@ -17,8 +34,23 @@ const savedMessage = {
   properties: { message, duplicate: { type: 'boolean' } },
 };
 
+const messageLikeResult = (liked: boolean) => ({
+  type: 'object',
+  required: ['messageId', 'liked', 'likeCount'],
+  properties: {
+    messageId: { type: 'string', maxLength: 128 },
+    liked: { type: 'boolean', enum: [liked] },
+    likeCount: { type: 'integer', minimum: liked ? 1 : 0 },
+  },
+});
+
 export const createChatPaths = () => {
   const auth = { auth: true };
+  const messageLikeOptions = {
+    ...auth,
+    params: [id('conversationId'), id('messageId')],
+    notFound: 'Không tìm thấy phòng hoặc tin nhắn. Tin nhắn đã xóa cũng trả 404.',
+  };
   return {
     '/chat/people': {
       get: operation('Chat', 'Tìm thành viên theo email chính xác', {
@@ -87,23 +119,52 @@ export const createChatPaths = () => {
     },
     '/conversations/{conversationId}/messages': {
       post: {
-        ...operation('Chat', 'Gửi tin nhắn', {
+        ...operation('Chat', 'Gửi tin nhắn văn bản hoặc ảnh', {
           ...auth,
+          operationId: 'sendMessage',
           params: [id('conversationId')],
-          body: {
-            type: 'object',
-            additionalProperties: false,
-            required: ['text', 'clientMessageId'],
-            properties: {
-              text: { type: 'string', minLength: 1, maxLength: 4000 },
-              clientMessageId: { type: 'string', maxLength: 128 },
-            },
-          },
           result: savedMessage,
           statusCode: 201,
           description:
-            'JWT server. Gửi lại cùng phòng, người gửi, ID và nội dung trả 200. ID dùng cho tin khác hoặc tin đã bị xóa trả 409.',
+            'JWT server. Dùng JSON để gửi văn bản hoặc multipart/form-data để tải lên một ảnh JPEG, PNG hoặc WebP tối đa 5 MiB. BE lưu ảnh trên server và ghi URL vào message.image.url trong RTDB. Gửi lại cùng phòng, người gửi, ID và nội dung trả 200. ID dùng cho tin khác hoặc tin đã bị xóa trả 409.',
         }),
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                additionalProperties: false,
+                required: ['text', 'clientMessageId'],
+                properties: {
+                  text: { type: 'string', minLength: 1, maxLength: 4000 },
+                  clientMessageId: { type: 'string', maxLength: 128 },
+                },
+              },
+            },
+            'multipart/form-data': {
+              schema: {
+                type: 'object',
+                additionalProperties: false,
+                required: ['clientMessageId', 'image'],
+                properties: {
+                  clientMessageId: { type: 'string', maxLength: 128 },
+                  text: {
+                    type: 'string',
+                    maxLength: 4000,
+                    description: 'Chú thích tùy chọn. Hiển thị “Hình ảnh” khi bỏ trống.',
+                  },
+                  image: {
+                    type: 'string',
+                    format: 'binary',
+                    description: 'Một ảnh JPEG, PNG hoặc WebP, tối đa 5 MiB.',
+                  },
+                },
+              },
+              encoding: { image: { contentType: MESSAGE_IMAGE_CONTENT_TYPES.join(', ') } },
+            },
+          },
+        },
         responses: {
           ...operation('Chat', '', { ...auth, result: savedMessage, statusCode: 201 }).responses,
           '200': {
@@ -116,6 +177,7 @@ export const createChatPaths = () => {
               'IDEMPOTENCY_CONFLICT khi ID đã dùng cho tin khác. MESSAGE_DELETED khi ID thuộc tin đã xóa.',
             content: { 'application/json': { schema: ref('ErrorResponse') } },
           },
+          '413': reply('Ảnh vượt quá 5 MiB hoặc request quá lớn.', ref('ErrorResponse')),
         },
       },
     },
@@ -137,6 +199,28 @@ export const createChatPaths = () => {
           },
         },
         notFound: 'Không tìm thấy phòng hoặc tin nhắn.',
+      }),
+    },
+    '/conversations/{conversationId}/messages/{messageId}/like': {
+      put: operation('Chat', 'Like tin nhắn', {
+        ...messageLikeOptions,
+        operationId: 'likeMessage',
+        description: [
+          'Dùng JWT server của thành viên phòng và message.id. Request không cần body. Người gửi tin nhận 403.',
+          'Mỗi thành viên có tối đa một lượt Like trên mỗi tin. Gọi lại trả 200 cùng trạng thái đã Like và tổng số lượt Like hiện tại.',
+          'FE nhận map likes theo UID chat qua RTDB listener tại rooms/{conversationId}/messages.',
+        ].join('\n\n'),
+        result: messageLikeResult(true),
+      }),
+      delete: operation('Chat', 'Bỏ Like tin nhắn', {
+        ...messageLikeOptions,
+        operationId: 'unlikeMessage',
+        description: [
+          'Dùng JWT server của thành viên phòng và message.id. Request không cần body. Người gửi tin nhận 403.',
+          'Gỡ lượt Like của người gọi. Nếu người gọi chưa Like hoặc đã bỏ Like, API vẫn trả 200 với liked=false và tổng số lượt hiện tại.',
+          'FE nhận thay đổi qua RTDB listener. Trường likes biến mất sau khi bỏ lượt Like cuối cùng.',
+        ].join('\n\n'),
+        result: messageLikeResult(false),
       }),
     },
     '/conversations/{conversationId}/read': {

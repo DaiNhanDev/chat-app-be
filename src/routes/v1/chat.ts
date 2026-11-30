@@ -7,6 +7,7 @@ import { PushDeviceController } from 'src/controllers/push-device.controller';
 import deserializeUser from 'src/middlewares/deserializeUser';
 import requireUser from 'src/middlewares/requiresUser';
 import { requireChatUser } from 'src/middlewares/requireChatUser';
+import { uploadChatImage } from 'src/middlewares/uploadChatImage';
 import { validateRequest } from 'src/middlewares/validateRequest';
 import { PushDeviceRepository } from 'src/repositories/push-device.repository';
 import { ChatService } from 'src/services/chat.service';
@@ -15,7 +16,7 @@ import { chatSchemas } from 'src/validators/chat.validator';
 import { catchError } from 'src/utils/handleError';
 
 export const createChatRouter = (dependencies: {
-  chat: Pick<ChatService, 'send' | 'deleteMessage' | 'markRead'>;
+  chat: Pick<ChatService, 'send' | 'sendImage' | 'deleteMessage' | 'setMessageLike' | 'markRead'>;
   rooms: ConversationService;
   devices: Pick<PushDeviceRepository, 'register' | 'unregister'>;
 }) => {
@@ -36,17 +37,26 @@ export const createChatRouter = (dependencies: {
     validateRequest(chatSchemas.conversation),
     catchError(rooms.create),
   );
+  const validateTextMessage = validateRequest(chatSchemas.message);
   router.post(
     '/conversations/:conversationId/messages',
     validateRequest(chatSchemas.conversationParams, 'params'),
-    validateRequest(chatSchemas.message),
+    (req, res, next) =>
+      req.is('multipart/form-data')
+        ? uploadChatImage(req, res, next)
+        : validateTextMessage(req, res, next),
     catchError(messages.send),
   );
+  const validateMessageParams = validateRequest(chatSchemas.messageParams, 'params');
   router.delete(
     '/conversations/:conversationId/messages/:messageId',
-    validateRequest(chatSchemas.messageParams, 'params'),
+    validateMessageParams,
     catchError(messages.deleteMessage),
   );
+  router
+    .route('/conversations/:conversationId/messages/:messageId/like')
+    .put(validateMessageParams, catchError(messages.setMessageLike(true)))
+    .delete(validateMessageParams, catchError(messages.setMessageLike(false)));
   router.put(
     '/conversations/:conversationId/read',
     validateRequest(chatSchemas.conversationParams, 'params'),

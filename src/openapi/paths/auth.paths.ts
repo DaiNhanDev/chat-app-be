@@ -69,6 +69,39 @@ export const authPaths = {
       },
     }),
   },
+  '/auth/change-password': {
+    post: operation('Auth', 'Đổi mật khẩu của tài khoản đang đăng nhập', {
+      auth: true,
+      operationId: 'changePassword',
+      description: [
+        'ADMIN và USER dùng JWT server để đổi mật khẩu của chính mình. Backend kiểm tra mật khẩu hiện tại rồi lưu mật khẩu mới dưới dạng bcrypt hash.',
+        'Trả 400 với CURRENT_PASSWORD_INCORRECT khi nhập sai mật khẩu hiện tại hoặc NEW_PASSWORD_MUST_DIFFER khi mật khẩu mới trùng. Body không hợp lệ trả 422.',
+        'Dùng mật khẩu mới cho lần đăng nhập tiếp theo. JWT đã cấp giữ nguyên hạn.',
+      ].join('\n\n'),
+      body: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['currentPassword', 'newPassword'],
+        properties: {
+          currentPassword: { type: 'string', format: 'password', minLength: 1, writeOnly: true },
+          newPassword: {
+            type: 'string',
+            format: 'password',
+            minLength: 8,
+            maxLength: 72,
+            writeOnly: true,
+            description: 'Ít nhất 8 ký tự và tối đa 72 byte UTF-8.',
+          },
+        },
+      },
+      result: {
+        type: 'object',
+        required: ['changed'],
+        properties: { changed: { type: 'boolean', enum: [true] } },
+      },
+      conflict: 'PASSWORD_CHANGE_CONFLICT khi tài khoản hoặc mật khẩu thay đổi trong lúc xử lý.',
+    }),
+  },
   '/auth/logout': {
     post: operation('Auth', 'Xóa cookie đăng nhập của trình duyệt', {
       description:

@@ -1,4 +1,5 @@
 import { Request } from 'express';
+import { MESSAGE_IMAGE_CONTENT_TYPES } from 'src/constants/chat-image';
 
 export interface FirebaseRequest extends Request {
   firebaseUser: { uid: string };
@@ -9,11 +10,28 @@ export interface SendMessageInput {
   clientMessageId: string;
 }
 
+export type MessageImageContentType = (typeof MESSAGE_IMAGE_CONTENT_TYPES)[number];
+
+export interface MessageImage {
+  id: string;
+  contentType: MessageImageContentType;
+  size: number;
+  url: string;
+}
+
+export interface SendImageInput extends SendMessageInput {
+  path: string;
+  size: number;
+  contentType: MessageImageContentType;
+}
+
 export interface StoredMessage {
   senderId: string;
   text: string;
   createdAt: number;
   sequence?: number;
+  likes?: Record<string, true>;
+  image?: MessageImage;
 }
 
 export interface RoomReadState {

@@ -10,6 +10,7 @@ import { errorHandler, notFoundErrorHandler } from 'src/middlewares/error';
 import { requestLogger } from 'src/middlewares/requestLogger';
 import { logger } from 'src/utils/logger';
 import { env } from 'src/configs/env.config';
+import { CHAT_IMAGE_URL_PATH, imageDirectory } from 'src/configs/chat-upload.config';
 
 const app: Express = express();
 app.set('port', env.port);
@@ -65,6 +66,15 @@ app.use(
   helmet({
     contentSecurityPolicy: false,
     crossOriginResourcePolicy: { policy: 'cross-origin' },
+  }),
+);
+app.use(
+  CHAT_IMAGE_URL_PATH,
+  express.static(imageDirectory, {
+    dotfiles: 'deny',
+    index: false,
+    redirect: false,
+    setHeaders: (res) => res.setHeader('Cache-Control', 'no-store'),
   }),
 );
 app.use('/api/v1', appRouter);

@@ -42,4 +42,8 @@ export const userSchemas = {
     code: Joi.string().trim().max(50).required(),
   }),
   login: Joi.object({ email, password: Joi.string().required() }),
+  changePassword: Joi.object({
+    currentPassword: Joi.string().required(),
+    newPassword: Joi.string().min(8).max(72, 'utf8').required(),
+  }).required(),
 };

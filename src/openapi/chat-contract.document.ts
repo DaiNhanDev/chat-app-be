@@ -22,6 +22,7 @@ export const createChatContractDocument = (servers: OpenAPISpec[]): OpenAPISpec 
   paths: {
     '/users': { post: userPaths['/users'].post },
     '/auth/login': authPaths['/auth/login'],
+    '/auth/change-password': authPaths['/auth/change-password'],
     '/auth/register': authPaths['/auth/register'],
     '/auth/firebase-token': authPaths['/auth/firebase-token'],
     ...createChatPaths(),

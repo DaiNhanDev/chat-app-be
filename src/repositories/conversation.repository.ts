@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { Database, ServerValue } from 'firebase-admin/database';
 import { firebaseRoomIds } from 'src/configs/firebase.config';
+import { chatImageFiles } from 'src/repositories/chat-image-files.repository';
 import { ChatActor, Conversation, ConversationInfo } from 'src/types/chat-account';
 import { ERROR_MESSAGE } from 'src/constants/error.message';
 import { ConflictRequestError, NotFoundError } from 'src/utils/error.response';
@@ -179,11 +180,20 @@ export class ConversationRepository {
     const { uid, accountId } = actor;
     const rooms = db.ref('rooms');
     const index = db.ref(`userConversations/${uid}`);
-    const [indexed, ownSlot, roomIds] = await Promise.all([
+    const cleanup = db.ref(`_server/chatImageCleanup/${accountId}`);
+    const removeRoomImages = async (id: string) => {
+      await chatImageFiles.deleteForRoom(id);
+      await cleanup.child(id).remove();
+    };
+    const [indexed, ownSlot, roomIds, pendingCleanup] = await Promise.all([
       index.get(),
       this.slot(accountId).get(),
       firebaseRoomIds(db),
+      cleanup.get(),
     ]);
+    for (const id of Object.keys(pendingCleanup.val() ?? {}).filter(isFirebaseKey)) {
+      await removeRoomImages(id);
+    }
     const ids = new Set<string>(roomIds.filter(isFirebaseKey));
     const indexedIds = new Set<string>();
     indexed.forEach((child) => {
@@ -212,10 +222,13 @@ export class ConversationRepository {
           if (link?.ownerAccountId) await this.clearSlot(link.ownerAccountId, id);
           await db.ref().update({
             [`rooms/${id}`]: null,
+            // Retain the room ID until disk cleanup succeeds, including on a retry.
+            [`_server/chatImageCleanup/${accountId}/${id}`]: true,
             ...Object.fromEntries(
               members.map((member): [string, null] => [`userConversations/${member}/${id}`, null]),
             ),
           });
+          await removeRoomImages(id);
         }),
       );
     }

@@ -23,6 +23,11 @@ export interface CreateManagedUserInput extends CreateUserInput {
   role?: RoleType;
 }
 
+export interface ChangePasswordInput {
+  currentPassword: string;
+  newPassword: string;
+}
+
 export type UpdateUserInput = Partial<CreateManagedUserInput>;
 export type PublicUser = Omit<
   User,

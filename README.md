@@ -64,7 +64,8 @@ Khai báo các biến ứng dụng dưới đây cùng với cấu hình SSH. Wo
 | `SESSION_COOKIE_SAME_SITE`       | Variable | Mặc định `lax`. Dùng `none` khi FE và BE khác site và đều dùng HTTPS.                                                                        |
 | `JWT_SALT_ROUNDS`                | Variable | Số vòng bcrypt, mặc định `10`.                                                                                                               |
 | `SHUTDOWN_TIMEOUT_MS`            | Variable | Thời gian chờ tắt server, mặc định `60000` ms.                                                                                               |
-| `PUBLIC_URL`                     | Variable | URL công khai của backend. Có thể để trống.                                                                                                  |
+| `PUBLIC_URL`                     | Variable | Origin dùng để tạo URL ảnh. Workflow mặc định `https://chat-app-api.ncjscs.com`.                                                             |
+| `UPLOAD_DIRECTORY`               | Variable | Thư mục upload trên VPS. Mặc định `/var/www/chat-be/shared/uploads`. Dùng đường dẫn tuyệt đối ngoài thư mục release nếu đặt riêng.           |
 | `SWAGGER_SERVER`                 | Variable | URL backend ưu tiên trong Swagger. Khi trống, dùng `PUBLIC_URL` nếu đã đặt.                                                                  |
 | `LOG_LEVEL`                      | Variable | Mức log production, mặc định `info`.                                                                                                         |
 | `PUSH_TIMEOUT_MS`                | Variable | Thời gian chờ gửi push, mặc định `5000` ms.                                                                                                  |
@@ -96,7 +97,7 @@ server {
 }
 ```
 
-Khi HTTPS đã hoạt động, đặt `PUBLIC_URL=https://chat-app-api.ncjscs.com` ở CI/CD của BE và `VITE_API_BASE_URL=https://chat-app-api.ncjscs.com/api/v1` ở CI/CD của FE. `CORS_ORIGINS` và `PWA_BASE_URL` của BE dùng origin HTTPS mà người dùng mở frontend.
+Khi HTTPS đã hoạt động, đặt `PUBLIC_URL=https://chat-app-api.ncjscs.com` ở CI/CD của BE và `VITE_API_BASE_URL=https://chat-app-api.ncjscs.com/api/v1` ở CI/CD của FE. `CORS_ORIGINS` và `PWA_BASE_URL` của BE dùng origin HTTPS mà người dùng mở frontend. Vhost trên chuyển cả `/uploads/images/` tới Express. Deploy tạo thư mục upload dùng chung ngoài các release để giữ ảnh khi đổi phiên bản.
 
 ## Kiến trúc
 
@@ -128,11 +129,12 @@ Không sao chép `.env`, dữ liệu, lịch sử Git hay cấu hình triển kh
 
 Base URL: `http://localhost:3615/api/v1`.
 
-| Method | Endpoint         | Body / xác thực                                  |
-| ------ | ---------------- | ------------------------------------------------ |
-| POST   | `/auth/register` | JWT ADMIN và `name`, `email`, `password`, `code` |
-| POST   | `/auth/login`    | `email`, `password`                              |
-| GET    | `/auth/me`       | `Authorization: Bearer <accessToken>`            |
+| Method | Endpoint                | Body / xác thực                                  |
+| ------ | ----------------------- | ------------------------------------------------ |
+| POST   | `/auth/register`        | JWT ADMIN và `name`, `email`, `password`, `code` |
+| POST   | `/auth/login`           | `email`, `password`                              |
+| POST   | `/auth/change-password` | JWT và `currentPassword`, `newPassword`          |
+| GET    | `/auth/me`              | `Authorization: Bearer <accessToken>`            |
 
 Chỉ ADMIN đang hoạt động được tạo tài khoản. `POST /auth/register` yêu cầu JWT của ADMIN và luôn tạo USER. Cả endpoint này và `POST /users` với role USER đều tạo phòng 1–1 giữa USER mới và ADMIN gửi request, rồi trả `201` với `data.user` và `data.conversation`. Tạo thêm ADMIN trả `data.user`.
 Role là enum `ADMIN | USER`, được lưu trực tiếp tại trường `Users.role`, mặc định `USER`. Không có model hoặc collection riêng cho role.
@@ -158,20 +160,36 @@ Response lỗi: `{ success: false, statusCode, errorCode, message }`.
 
 Production yêu cầu cấu hình `MONGODB_URI` và `JWT_SECRET`. Các tùy chọn còn lại nằm trong `.env.example`.
 
+### Đổi mật khẩu
+
+ADMIN và USER gọi `POST /api/v1/auth/change-password` với access token của tài khoản đang đăng nhập. Gửi `currentPassword` và `newPassword` trong JSON. Mật khẩu mới phải khác mật khẩu hiện tại, có ít nhất 8 ký tự và tối đa 72 byte UTF-8.
+
+```sh
+curl -X POST http://localhost:3615/api/v1/auth/change-password \
+  -H 'Authorization: Bearer <ACCESS_TOKEN>' \
+  -H 'Content-Type: application/json' \
+  -d '{"currentPassword":"example-current-password","newPassword":"example-new-password"}'
+```
+
+Thành công trả `200` với `data: { changed: true }`. Sai mật khẩu hiện tại hoặc dùng lại mật khẩu cũ trả `400` với `CURRENT_PASSWORD_INCORRECT` hoặc `NEW_PASSWORD_MUST_DIFFER`. Thiếu JWT hoặc JWT không hợp lệ trả `401`. Body sai trả `422`. Nếu mật khẩu hoặc tài khoản thay đổi trong lúc xử lý, API trả `409 PASSWORD_CHANGE_CONFLICT`.
+
+Lần đăng nhập tiếp theo dùng mật khẩu mới. JWT và cookie đã cấp tiếp tục dùng đến hạn hiện tại. [Swagger đổi mật khẩu](http://localhost:3615/docs/#/Auth/changePassword)
+
 ## Tích hợp chat, notification và PWA
 
 BE quản lý room/thành viên, ghi tin, cập nhật preview/index và gửi FCM. FE chỉ đọc `rooms/{id}/messages` bằng RTDB listener. Mọi REST API cần xác thực đều dùng **JWT server**; Firebase ID token không được dùng làm Bearer token cho REST.
 
-| Method       | Path sau /api/v1                       | Body / data                                                          |
-| ------------ | -------------------------------------- | -------------------------------------------------------------------- |
-| POST         | /auth/firebase-token                   | JWT, không body → `{ customToken }`, claim chatRead=true             |
-| GET          | /chat/people?email=…                   | JWT → `{ person: { id, displayName }                                 | null }` |
-| POST         | /conversations                         | JWT ADMIN, `{ participantIds: [userId] }` → `{ conversation }`       |
-| GET          | /conversations                         | JWT → `{ conversations }` của tài khoản hiện tại                     |
-| POST         | /conversations/:id/messages            | JWT, `{ clientMessageId, text }` → `{ message, duplicate }`          |
-| DELETE       | /conversations/:id/messages/:messageId | JWT của người gửi → `{ messageId, deleted: true }`                   |
-| PUT          | /conversations/:id/read                | JWT, `{ throughMessageId }` → bộ đếm của phòng                       |
-| PUT / DELETE | /push/devices/:id                      | JWT; PUT `{ token }`, DELETE không body → `{ deviceId, registered }` |
+| Method       | Path sau /api/v1                            | Body / data                                                           |
+| ------------ | ------------------------------------------- | --------------------------------------------------------------------- |
+| POST         | /auth/firebase-token                        | JWT, không body → `{ customToken }`, claim chatRead=true              |
+| GET          | /chat/people?email=…                        | JWT → `{ person }`, với `person` là `{ id, displayName }` hoặc `null` |
+| POST         | /conversations                              | JWT ADMIN, `{ participantIds: [userId] }` → `{ conversation }`        |
+| GET          | /conversations                              | JWT → `{ conversations }` của tài khoản hiện tại                      |
+| POST         | /conversations/:id/messages                 | JWT, gửi văn bản hoặc upload ảnh → `{ message, duplicate }`           |
+| DELETE       | /conversations/:id/messages/:messageId      | JWT của người gửi → `{ messageId, deleted: true }`                    |
+| PUT / DELETE | /conversations/:id/messages/:messageId/like | JWT của thành viên → `{ messageId, liked, likeCount }`                |
+| PUT          | /conversations/:id/read                     | JWT, `{ throughMessageId }` → bộ đếm của phòng                        |
+| PUT / DELETE | /push/devices/:id                           | JWT; PUT `{ token }`, DELETE không body → `{ deviceId, registered }`  |
 
 Tìm người trả Mongo ID dùng trong participantIds. BE kiểm tra lại tài khoản đang hoạt động cho từng request, tự thêm người tạo vào room và ánh xạ UID chat. Room trả `id, title, memberIds, members, createdBy, createdAt, updatedAt, lastMessage, lastMessageId, lastSenderId`; memberIds/senderId là UID chat do BE quản lý.
 
@@ -214,6 +232,24 @@ sequenceDiagram
 
 Gửi tin trim text 1–4000 ký tự, transaction kiểm tra membership và idempotency. Lần đầu 201; cùng room/người gửi/ID/nội dung trả 200 duplicate=true, không gửi push lại. Cùng ID khác nội dung/người gửi trả 409 IDEMPOTENCY_CONFLICT. FCM best-effort sau commit; response thành công xác nhận lưu tin, không xác nhận người nhận đã đọc.
 
+### Gửi tin nhắn có ảnh
+
+Gửi `multipart/form-data` tới `POST /api/v1/conversations/{conversationId}/messages` với JWT server. Form có `clientMessageId`, một file `image` và trường `text` tùy chọn để làm chú thích. API hỗ trợ JPEG, PNG và WebP tối đa **5 MiB** mỗi ảnh. Tin chỉ có ảnh mang `text: "Hình ảnh"` để hiển thị trong danh sách phòng.
+
+```sh
+curl "http://localhost:3615/api/v1/conversations/$CONVERSATION_ID/messages" \
+  -H "Authorization: Bearer $ACCESS_TOKEN" \
+  -F "clientMessageId=$CLIENT_MESSAGE_ID" \
+  -F 'image=@photo.jpg' \
+  -F 'text=Chú thích ảnh'
+```
+
+FE gửi `FormData` trực tiếp làm `body` của `fetch` để trình duyệt tự đặt `Content-Type` kèm boundary. Thành công trả `201` với `data: { message, duplicate: false }`. Khi gửi lại, giữ nguyên ID, file và chú thích để nhận `200` mà chỉ có một tin và một lần gửi push. Dùng lại ID với nội dung khác trả `409`. File sai định dạng trả `400 INVALID_IMAGE`, và ảnh vượt giới hạn trả `413`.
+
+FE nhận `message.image.url` qua RTDB listener và dùng trực tiếp làm `src` của thẻ ảnh. `message.image` còn chứa `id`, `contentType` và `size` theo byte. URL là đường dẫn đầy đủ dưới `/uploads/images/`. Bất kỳ ai có URL đều có thể mở ảnh. [Swagger gửi tin](http://localhost:3615/docs/#/Chat/sendMessage)
+
+Multer lưu file tạm trong thư mục upload của BE. Sau khi kiểm tra định dạng, BE chuyển ảnh sang thư mục `images` và ghi URL vào RTDB. Mặc định trên máy dev dùng `./uploads`. Trên VPS dùng `/var/www/chat-be/shared/uploads`. Tin có ảnh đi qua luồng đếm chưa đọc, Like, xóa và push như tin văn bản. Khi xóa tin hoặc xóa tài khoản và các phòng liên quan, BE cũng dọn file ảnh.
+
 ### Xóa tin nhắn
 
 Chỉ người gửi còn là thành viên phòng được gọi `DELETE /api/v1/conversations/{conversationId}/messages/{messageId}` bằng access token của server. Dùng `message.id` đã nhận từ RTDB hoặc API gửi tin. Request chỉ cần path và header xác thực.
@@ -227,6 +263,22 @@ Thành công trả `200` với `data: { messageId, deleted: true }`. Gọi lại
 
 BE gỡ tin khỏi RTDB cho cả phòng. Nếu xóa tin đang hiển thị trong phần xem trước, BE dùng tin mới nhất còn lại hoặc để trống khi phòng hết tin. FE nhận danh sách tin mới qua RTDB listener và có thể gọi lại `GET /conversations` để làm mới phần xem trước. Nếu FE gửi lại một `clientMessageId` đã bị xóa, API gửi tin trả `409 MESSAGE_DELETED`. [Swagger xóa tin nhắn](http://localhost:3615/docs/#/Chat/deleteMessage)
 
+### Like và bỏ Like tin nhắn
+
+Thành viên phòng dùng access token của server và `message.id`. Gọi `PUT` để Like và `DELETE` để bỏ Like của chính mình. Cả hai request chỉ cần URL và header xác thực.
+
+```sh
+curl -X PUT "http://localhost:3615/api/v1/conversations/$CONVERSATION_ID/messages/$MESSAGE_ID/like" \
+  -H "Authorization: Bearer $ACCESS_TOKEN"
+
+curl -X DELETE "http://localhost:3615/api/v1/conversations/$CONVERSATION_ID/messages/$MESSAGE_ID/like" \
+  -H "Authorization: Bearer $ACCESS_TOKEN"
+```
+
+API trả `200` với `data: { messageId, liked, likeCount }`. `liked` là `true` sau `PUT` và `false` sau `DELETE`. `likeCount` là tổng lượt Like còn lại trên tin. Gọi lại cùng thao tác vẫn trả `200`, kể cả khi người gọi chưa từng Like và gửi `DELETE`. Cả hai thao tác trả `403` nếu người gọi là người gửi tin hoặc không thuộc phòng. Phòng hoặc tin không tồn tại, kể cả tin đã xóa, trả `404`.
+
+FE nhận trường `likes` qua RTDB listener hiện có tại `rooms/{conversationId}/messages`. Trường này lưu `{ [chatUid]: true }`. Dùng `message.likes?.[chatUid] === true` để hiển thị trạng thái của người dùng hiện tại và `Object.keys(message.likes ?? {}).length` để đếm lượt Like theo dữ liệu realtime. Khi lượt cuối cùng bị gỡ, tin nhắn vẫn còn và trường `likes` biến mất. [Swagger Like](http://localhost:3615/docs/#/Chat/likeMessage) · [Swagger bỏ Like](http://localhost:3615/docs/#/Chat/unlikeMessage)
+
 ### Tin chưa đọc
 
 Mỗi phòng trong `GET /conversations` có `unreadCount` của chính tài khoản đang đăng nhập. Trong màn hình chat, FE gọi `PUT /conversations/{conversationId}/read` với `throughMessageId` của tin mới nhất đã hiển thị. Response gồm `conversationId`, `unreadCount`, `unreadRecipients` và `unreadRevision`. Dùng `unreadRevision` để tránh ghi đè bộ đếm bằng phản hồi cũ khi có thao tác đồng thời. Backend giữ lại các tin đến sau mốc này và giảm số đếm nếu người gửi xóa một tin chưa đọc.
@@ -239,7 +291,7 @@ Khi app chuyển xuống nền hoặc đóng, FCM hiển thị tổng số tin c
 
 UID mặc định là chuỗi Mongo _id. Tài khoản có lịch sử Firebase cũ có thể được quản trị viên ánh xạ bằng field **firebaseUid** trong MongoDB, có unique sparse index, select:false và không được public API nhận hoặc trả. Không tự nối UID theo email. BE chặn mapping trùng identity của tài khoản khác. Cần xác minh/hoàn tất mapping trước lần tạo room mới; tác vụ này không di chuyển lịch sử.
 
-JWT server và phiên Firebase có vòng đời riêng. Đổi mật khẩu/xóa tài khoản MongoDB chặn REST/token mới nhưng chưa tự thu hồi Firebase ID token đang có. Nếu cần khóa quyền đọc ngay, cần thêm cơ chế revoke/registry được Rules kiểm tra.
+JWT server và phiên Firebase có vòng đời riêng. Sau khi đổi mật khẩu, JWT còn hạn tiếp tục xác thực REST và có thể xin phiên đọc Firebase. Xóa tài khoản chặn các API yêu cầu tài khoản đang hoạt động, bao gồm cấp custom token mới. Quyền đọc bằng Firebase ID token đã cấp vẫn do RTDB Rules kiểm tra.
 
 ### Cấu hình để chạy với Firebase thật
 

@@ -184,6 +184,26 @@ class UserRepository extends BaseRepositoryAbstract<User> {
       .select([...this.publicFields, 'password', 'deletedAt'])
       .lean();
   }
+
+  async findPasswordById(id: string): Promise<Pick<User, 'password' | 'role'> | null> {
+    return this.entity
+      .findOne({ _id: id, ...active })
+      .select('password role')
+      .lean();
+  }
+
+  async updatePasswordIfCurrent(
+    id: string,
+    currentHash: string,
+    newHash: string,
+  ): Promise<boolean> {
+    const result = await this.entity.updateOne(
+      { _id: id, ...active, password: currentHash },
+      { $set: { password: newHash } },
+      { runValidators: true },
+    );
+    return result.matchedCount === 1;
+  }
 }
 
 const userRepository = new UserRepository(UserModel);

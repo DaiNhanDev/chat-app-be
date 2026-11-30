@@ -34,6 +34,12 @@ route.post(
 );
 route.get('/session', sessionOrigin, catchError(accessController.session));
 route.post('/logout', sessionOrigin, catchError(accessController.logout));
+route.post(
+  '/change-password',
+  requireUser,
+  validateRequest(userSchemas.changePassword),
+  catchError(accessController.changePassword),
+);
 route.post('/firebase-token', requireUser, catchError(accessController.firebaseToken));
 route.get('/me', requireUser, catchError(accessController.getCurrentUser));
 

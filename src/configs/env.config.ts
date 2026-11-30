@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { resolve } from 'node:path';
 
 const toPositiveInteger = (name: string, fallback: number): number => {
   const rawValue = process.env[name];
@@ -40,6 +41,10 @@ export const env = Object.freeze({
   jwtSaltRounds: toPositiveInteger('JWT_SALT_ROUNDS', 10),
   shutdownTimeoutMs: toPositiveInteger('SHUTDOWN_TIMEOUT_MS', 60000),
   publicUrl: process.env.PUBLIC_URL?.trim() || '',
+  uploadDirectory: resolve(
+    process.env.UPLOAD_DIRECTORY?.trim() ||
+      (process.env.NODE_ENV === 'production' ? '/var/www/chat-be/shared/uploads' : 'uploads'),
+  ),
   swaggerServer: process.env.SWAGGER_SERVER?.trim() || '',
   firebaseDatabaseUrl: process.env.FIREBASE_DATABASE_URL?.trim() || '',
   firebaseProjectId: process.env.FIREBASE_PROJECT_ID?.trim() || '',

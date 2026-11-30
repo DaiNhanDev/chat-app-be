@@ -18,7 +18,11 @@ firebaseUid là mapping private do quản trị viên migration gán, unique spa
 
 POST conversations/:id/messages nhận `{ clientMessageId, text }`. Text trim 1–4000 ký tự, ID tối đa 128 ký tự và là RTDB key hợp lệ. Transaction kiểm tra room/membership, chỉ thêm tin chưa có, cập nhật preview trong cùng commit. Response `{ message: { id, senderId, text, createdAt }, duplicate }`, 201 mới/200 retry; 409 khi ID dùng cho nội dung/người gửi khác.
 
+Cùng endpoint nhận `multipart/form-data` với `clientMessageId`, `image` (JPEG, PNG hoặc WebP tối đa 5 MiB) và `text` tùy chọn. Multer ghi file vào thư mục tạm và BE chuyển file sang thư mục ảnh trên server sau khi kiểm tra định dạng. RTDB lưu URL tại `message.image.url` để FE hiển thị trực tiếp. Khi xóa tin hay phòng, BE dọn các file tương ứng. [Ví dụ tích hợp](../README.md#gửi-tin-nhắn-có-ảnh)
+
 `DELETE /conversations/{conversationId}/messages/{messageId}` dùng JWT server và chỉ dành cho người gửi còn là thành viên phòng. Backend gỡ tin khỏi nhánh `messages` và cập nhật preview trong cùng transaction. Gọi lại DELETE bằng chính người gửi trả `200` với `{ messageId, deleted: true }`. POST lại ID đã xóa trả `409 MESSAGE_DELETED`. RTDB listener nhận danh sách tin sau khi xóa. FE gọi lại `GET /conversations` nếu cần làm mới preview.
+
+`PUT /conversations/{conversationId}/messages/{messageId}/like` thêm lượt Like của người gọi. `DELETE` trên cùng URL gỡ lượt của người gọi. Cả hai dùng JWT server của thành viên phòng và không cần body. Người gửi tin nhận `403` cho cả hai thao tác. Transaction trả `200` với `{ messageId, liked, likeCount }`, kể cả khi gọi lại. FE đọc `likes` trên bản ghi tin nhắn qua RTDB listener. Hai thao tác không thay đổi số tin chưa đọc và không gửi push.
 
 `GET /conversations` trả `unreadCount` theo từng phòng của người gọi. Khi người dùng đang xem cuối phòng ở tab hiển thị, FE lấy tin có `sequence` cao nhất đã nhận và gửi ID đó trong `throughMessageId` tới `PUT /conversations/{conversationId}/read`. BE ghi mốc đọc bằng JWT và giữ nguyên số tin đến sau mốc. Các tin có từ trước khi có trường `sequence` vẫn hiển thị trong lịch sử. Bộ đếm chỉ tính tin được gửi sau khi bật tính năng.
 

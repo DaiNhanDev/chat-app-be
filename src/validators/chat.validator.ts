@@ -34,6 +34,10 @@ export const chatSchemas = {
     text: Joi.string().trim().min(1).max(4000).required(),
     clientMessageId: key,
   }).rename('clientId', 'clientMessageId'),
+  imageMessage: Joi.object({
+    clientMessageId: key,
+    text: Joi.string().trim().max(4000).allow(''),
+  }),
   device: Joi.object({
     token: Joi.string()
       .max(4096)

@@ -1,6 +1,7 @@
 import { Request, Response } from 'express';
 import { CREATED, SuccessResponse } from 'src/utils/success.response';
 import { AuthenticatedRequest } from 'src/types/http';
+import { ChangePasswordInput } from 'src/types/user';
 import { AccessService } from 'src/services/access.service';
 
 import { clearSessionCookie, readSessionToken, setSessionCookie } from 'src/utils/session-cookie';
@@ -47,6 +48,12 @@ class AccessController {
   firebaseToken = async (req: AuthenticatedRequest, res: Response) => {
     res.setHeader('Cache-Control', 'no-store');
     const data = await AccessService.createFirebaseReadSession(req.user.userId);
+    return new SuccessResponse({ data }).send(res);
+  };
+
+  changePassword = async (req: AuthenticatedRequest<ChangePasswordInput>, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const data = await AccessService.changePassword(req.user.userId, req.body);
     return new SuccessResponse({ data }).send(res);
   };
 
