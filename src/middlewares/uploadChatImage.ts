@@ -22,8 +22,8 @@ const upload = multer({
   limits: {
     fileSize: MAX_MESSAGE_IMAGE_BYTES,
     files: 1,
-    fields: 2,
-    parts: 3,
+    fields: 3,
+    parts: 4,
     fieldSize: 16_000,
     fieldNameSize: 32,
     fieldNestingDepth: 0,

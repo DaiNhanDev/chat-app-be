@@ -1,5 +1,13 @@
 import { MAX_MESSAGE_IMAGE_BYTES, MESSAGE_IMAGE_CONTENT_TYPES } from 'src/constants/chat-image';
+import { MAX_MESSAGE_QUOTE_LENGTH } from 'src/constants/chat-message';
 import { id, operation, ref, query, reply, responses } from 'src/openapi/helpers';
+
+const replyToId = {
+  type: 'string',
+  minLength: 1,
+  maxLength: 128,
+  description: 'ID của tin gốc trong cùng phòng khi trả lời.',
+};
 
 const message = {
   type: 'object',
@@ -25,6 +33,29 @@ const message = {
       type: 'object',
       description: 'Map UID chat của các thành viên đã Like. Bỏ qua nếu chưa có lượt Like.',
       additionalProperties: { type: 'boolean', enum: [true] },
+    },
+    quote: {
+      description:
+        'Bản xem trước do BE tạo khi có replyToId. Nếu tin gốc đã xóa, chỉ còn messageId.',
+      oneOf: [
+        {
+          type: 'object',
+          additionalProperties: false,
+          required: ['messageId', 'senderId', 'text', 'hasImage'],
+          properties: {
+            messageId: { type: 'string' },
+            senderId: { type: 'string', description: 'UID chat của người gửi tin gốc.' },
+            text: { type: 'string', maxLength: MAX_MESSAGE_QUOTE_LENGTH },
+            hasImage: { type: 'boolean' },
+          },
+        },
+        {
+          type: 'object',
+          additionalProperties: false,
+          required: ['messageId'],
+          properties: { messageId: { type: 'string' } },
+        },
+      ],
     },
   },
 };
@@ -78,12 +109,16 @@ export const createChatPaths = () => {
         operationId: 'listMyConversations',
         result: {
           type: 'object',
-          required: ['conversations'],
-          properties: { conversations: { type: 'array', items: ref('Conversation') } },
+          required: ['conversations', 'supportsMessageReplies'],
+          properties: {
+            conversations: { type: 'array', items: ref('Conversation') },
+            supportsMessageReplies: { type: 'boolean', enum: [true] },
+          },
         },
         description: [
           'Gọi khi mở hoặc tải lại màn hình chat, dùng Bearer `data.tokens.accessToken` từ `POST /auth/login`. BE xác định tài khoản từ JWT. Request không cần body hay userId.',
           'Trong `data.conversations`, ADMIN chọn một phòng mình tham gia. USER mới được cấp một phòng riêng với ADMIN tạo tài khoản. Khi chưa có phòng, API trả 200 với `data.conversations = []`.',
+          'FE bật thao tác trả lời tin nhắn khi `data.supportsMessageReplies` là true.',
           'Dùng trường `id` của phòng đã chọn. Lấy `data.customToken` qua `POST /auth/firebase-token`, gọi `signInWithCustomToken` rồi lắng nghe `rooms/{id}/messages`. Gọi lại GET này để cập nhật danh sách phòng.',
         ].join('\n\n'),
       }),
@@ -125,8 +160,11 @@ export const createChatPaths = () => {
           params: [id('conversationId')],
           result: savedMessage,
           statusCode: 201,
-          description:
-            'JWT server. Dùng JSON để gửi văn bản hoặc multipart/form-data để tải lên một ảnh JPEG, PNG hoặc WebP tối đa 5 MiB. BE lưu ảnh trên server và ghi URL vào message.image.url trong RTDB. Gửi lại cùng phòng, người gửi, ID và nội dung trả 200. ID dùng cho tin khác hoặc tin đã bị xóa trả 409.',
+          description: [
+            'JWT server. Dùng JSON để gửi văn bản hoặc multipart/form-data để tải lên một ảnh JPEG, PNG hoặc WebP tối đa 5 MiB. BE lưu ảnh trên server và ghi URL vào message.image.url trong RTDB.',
+            'Cả hai định dạng nhận replyToId tùy chọn. BE lấy tin gốc từ cùng phòng và lưu phần xem trước trong message.quote.',
+            'Gửi lại cùng phòng, người gửi, ID, nội dung và replyToId trả 200. ID dùng cho tin khác hoặc tin đã bị xóa trả 409.',
+          ].join('\n\n'),
         }),
         requestBody: {
           required: true,
@@ -139,6 +177,7 @@ export const createChatPaths = () => {
                 properties: {
                   text: { type: 'string', minLength: 1, maxLength: 4000 },
                   clientMessageId: { type: 'string', maxLength: 128 },
+                  replyToId,
                 },
               },
             },
@@ -149,6 +188,7 @@ export const createChatPaths = () => {
                 required: ['clientMessageId', 'image'],
                 properties: {
                   clientMessageId: { type: 'string', maxLength: 128 },
+                  replyToId,
                   text: {
                     type: 'string',
                     maxLength: 4000,
@@ -171,7 +211,10 @@ export const createChatPaths = () => {
             ...responses(savedMessage)['200'],
             description: 'Tin đã tồn tại; duplicate=true, không gửi push lại',
           },
-          '404': { description: 'Không tìm thấy cuộc trò chuyện' },
+          '404': reply(
+            'Không tìm thấy phòng hoặc REPLY_TARGET_NOT_FOUND khi tin gốc không còn trong phòng.',
+            ref('ErrorResponse'),
+          ),
           '409': {
             description:
               'IDEMPOTENCY_CONFLICT khi ID đã dùng cho tin khác. MESSAGE_DELETED khi ID thuộc tin đã xóa.',
@@ -189,6 +232,7 @@ export const createChatPaths = () => {
         description: [
           'Dùng JWT server và message.id lấy từ dữ liệu tin nhắn. Thành viên phòng chỉ được xóa tin do mình gửi. Người gọi khác nhận 403.',
           'Trả 200 kể cả khi người gửi gọi lại với cùng ID. Tin bị gỡ khỏi nhánh messages và phần xem trước được cập nhật nếu cần. FE nhận thay đổi qua RTDB listener. Gọi GET /conversations để cập nhật phần xem trước.',
+          'Các tin trả lời trỏ tới tin bị xóa giữ quote.messageId để FE hiển thị trạng thái tin gốc không còn.',
         ].join('\n\n'),
         result: {
           type: 'object',

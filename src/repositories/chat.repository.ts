@@ -1,7 +1,9 @@
 import { Database, ServerValue } from 'firebase-admin/database';
+import { IMAGE_ONLY_MESSAGE_TEXT, MAX_MESSAGE_QUOTE_LENGTH } from 'src/constants/chat-message';
 import {
   ChatRoom,
   MessageImage,
+  MessageQuotePreview,
   SavedMessage,
   SendMessageInput,
   StoredMessage,
@@ -20,6 +22,24 @@ const recipients = (room: ChatRoom, uid: string): string[] =>
   Object.entries(room.info.memberIds)
     .filter(([memberId, active]) => active === true && memberId !== uid)
     .map(([memberId]) => memberId);
+
+const replyTarget = (room: ChatRoom, messageId: string): StoredMessage | undefined =>
+  entry(room.deletedMessages, messageId) ? undefined : entry(room.messages, messageId);
+
+function previewQuote(messageId: string, message: StoredMessage): MessageQuotePreview {
+  const hasImage = Boolean(message.image);
+  const text = hasImage && message.text === IMAGE_ONLY_MESSAGE_TEXT ? '' : message.text;
+  const characters = Array.from(text);
+  return {
+    messageId,
+    senderId: message.senderId,
+    text:
+      characters.length > MAX_MESSAGE_QUOTE_LENGTH
+        ? characters.slice(0, MAX_MESSAGE_QUOTE_LENGTH - 1).join('') + '…'
+        : text,
+    hasImage,
+  };
+}
 
 function checkMembership(
   info: ChatRoom['info'] | null | undefined,
@@ -60,6 +80,7 @@ export class ChatRepository {
   ): Promise<SavedMessage> {
     const roomRef = this.database().ref(`rooms/${conversationId}`);
     checkMembership((await roomRef.get()).val()?.info, uid);
+    const { replyToId } = input;
 
     // A single CAS covers membership, deduplication, the message and all preview fields.
     // Plain multi-location update() cannot conditionally insert an idempotency key.
@@ -74,6 +95,12 @@ export class ChatRepository {
           entry(current.deletedMessages, input.clientMessageId)
         )
           return undefined;
+        let quote: MessageQuotePreview | undefined;
+        if (replyToId !== undefined) {
+          const target = replyTarget(current, replyToId);
+          if (!target) return undefined;
+          quote = previewQuote(replyToId, target);
+        }
         const sequence = (current.info.messageSequence ?? 0) + 1;
         const readState = { ...current.info.readState };
         for (const recipient of recipients(current, uid)) {
@@ -93,6 +120,7 @@ export class ChatRepository {
               createdAt: ServerValue.TIMESTAMP,
               sequence,
               ...(input.image && { image: input.image }),
+              ...(quote && { quote }),
             },
           },
           info: {
@@ -123,12 +151,16 @@ export class ChatRepository {
       message &&
       (message.senderId !== uid ||
         message.text !== input.text ||
-        message.image?.id !== input.image?.id)
+        message.image?.id !== input.image?.id ||
+        message.quote?.messageId !== replyToId)
     ) {
       throw new ConflictRequestError(
         ERROR_MESSAGE.IDEMPOTENCY_CONFLICT,
         'clientMessageId has already been used for another message',
       );
+    }
+    if (!message && replyToId !== undefined && !replyTarget(room, replyToId)) {
+      throw new NotFoundError(ERROR_MESSAGE.REPLY_TARGET_NOT_FOUND, 'Reply target not found');
     }
     if (!message || typeof message.createdAt !== 'number') {
       throw new Error('Message transaction did not return a committed message');
@@ -157,6 +189,11 @@ export class ChatRepository {
         }
         const messages = { ...current.messages };
         delete messages[messageId];
+        for (const [id, reply] of Object.entries(messages)) {
+          if (reply.quote?.messageId === messageId) {
+            messages[id] = { ...reply, quote: { messageId } };
+          }
+        }
 
         const info = { ...current.info };
         const readState = { ...info.readState };

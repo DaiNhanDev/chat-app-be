@@ -8,6 +8,7 @@ export interface FirebaseRequest extends Request {
 export interface SendMessageInput {
   text: string;
   clientMessageId: string;
+  replyToId?: string;
 }
 
 export type MessageImageContentType = (typeof MESSAGE_IMAGE_CONTENT_TYPES)[number];
@@ -25,6 +26,15 @@ export interface SendImageInput extends SendMessageInput {
   contentType: MessageImageContentType;
 }
 
+export interface MessageQuotePreview {
+  messageId: string;
+  senderId: string;
+  text: string;
+  hasImage: boolean;
+}
+
+export type MessageQuote = MessageQuotePreview | { messageId: string; senderId?: never };
+
 export interface StoredMessage {
   senderId: string;
   text: string;
@@ -32,6 +42,7 @@ export interface StoredMessage {
   sequence?: number;
   likes?: Record<string, true>;
   image?: MessageImage;
+  quote?: MessageQuote;
 }
 
 export interface RoomReadState {

@@ -1,6 +1,7 @@
 import { open } from 'node:fs/promises';
 import { Request } from 'express';
 import { MAX_MESSAGE_IMAGE_BYTES } from 'src/constants/chat-image';
+import { IMAGE_ONLY_MESSAGE_TEXT } from 'src/constants/chat-message';
 import { ERROR_MESSAGE } from 'src/constants/error.message';
 import { MessageImageContentType, SendImageInput } from 'src/types/chat';
 import {
@@ -54,7 +55,8 @@ export async function readImageUpload(req: Request): Promise<SendImageInput> {
 
   return {
     clientMessageId: value.clientMessageId,
-    text: value.text || 'Hình ảnh',
+    text: value.text || IMAGE_ONLY_MESSAGE_TEXT,
+    ...(value.replyToId !== undefined && { replyToId: value.replyToId }),
     path: file.path,
     size: file.size,
     contentType,

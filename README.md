@@ -184,7 +184,7 @@ BE quản lý room/thành viên, ghi tin, cập nhật preview/index và gửi F
 | POST         | /auth/firebase-token                        | JWT, không body → `{ customToken }`, claim chatRead=true              |
 | GET          | /chat/people?email=…                        | JWT → `{ person }`, với `person` là `{ id, displayName }` hoặc `null` |
 | POST         | /conversations                              | JWT ADMIN, `{ participantIds: [userId] }` → `{ conversation }`        |
-| GET          | /conversations                              | JWT → `{ conversations }` của tài khoản hiện tại                      |
+| GET          | /conversations                              | JWT → `{ conversations, supportsMessageReplies }`                     |
 | POST         | /conversations/:id/messages                 | JWT, gửi văn bản hoặc upload ảnh → `{ message, duplicate }`           |
 | DELETE       | /conversations/:id/messages/:messageId      | JWT của người gửi → `{ messageId, deleted: true }`                    |
 | PUT / DELETE | /conversations/:id/messages/:messageId/like | JWT của thành viên → `{ messageId, liked, likeCount }`                |
@@ -249,6 +249,22 @@ FE gửi `FormData` trực tiếp làm `body` của `fetch` để trình duyệt
 FE nhận `message.image.url` qua RTDB listener và dùng trực tiếp làm `src` của thẻ ảnh. `message.image` còn chứa `id`, `contentType` và `size` theo byte. URL là đường dẫn đầy đủ dưới `/uploads/images/`. Bất kỳ ai có URL đều có thể mở ảnh. [Swagger gửi tin](http://localhost:3615/docs/#/Chat/sendMessage)
 
 Multer lưu file tạm trong thư mục upload của BE. Sau khi kiểm tra định dạng, BE chuyển ảnh sang thư mục `images` và ghi URL vào RTDB. Mặc định trên máy dev dùng `./uploads`. Trên VPS dùng `/var/www/chat-be/shared/uploads`. Tin có ảnh đi qua luồng đếm chưa đọc, Like, xóa và push như tin văn bản. Khi xóa tin hoặc xóa tài khoản và các phòng liên quan, BE cũng dọn file ảnh.
+
+### Trả lời kèm trích dẫn
+
+`GET /api/v1/conversations` trả `data.supportsMessageReplies: true` để FE bật nút **Trả lời**. Dùng cùng API gửi tin `POST /api/v1/conversations/{conversationId}/messages` và thêm `replyToId` là `message.id` của tin gốc. Gửi `replyToId` trong JSON cho tin văn bản hoặc dưới dạng trường văn bản trong `FormData` cho tin ảnh.
+
+```json
+{
+  "clientMessageId": "tra-loi-001",
+  "text": "Mình đã xem nhé.",
+  "replyToId": "tin-goc-001"
+}
+```
+
+BE lấy tin gốc trong cùng phòng và ghi `message.quote` gồm `messageId`, `senderId`, đoạn `text` tối đa 180 ký tự Unicode và `hasImage`. Tin chỉ có ảnh trả `text: ""` và `hasImage: true` trong phần trích dẫn. FE nhận `quote` từ phản hồi gửi tin và RTDB listener. Nhấn phần trích dẫn để cuộn đến tin gốc khi tin đó có trong danh sách đã tải.
+
+Tin gốc đã xóa hoặc nằm ngoài phòng trả `404 REPLY_TARGET_NOT_FOUND` khi gửi một tin trả lời mới. Khi tin gốc bị xóa sau đó, các tin trả lời giữ nội dung của chúng và phần `quote` chỉ còn `{ messageId }`. FE dùng trạng thái này để hiển thị “Tin nhắn không còn”. Giữ nguyên `clientMessageId` và `replyToId` khi gửi lại cùng nội dung. [Swagger gửi tin](http://localhost:3615/docs/#/Chat/sendMessage)
 
 ### Xóa tin nhắn
 

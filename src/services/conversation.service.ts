@@ -36,7 +36,7 @@ export class ConversationService {
   }
 
   async list(uid: string) {
-    return { conversations: await this.repository.list(uid) };
+    return { conversations: await this.repository.list(uid), supportsMessageReplies: true };
   }
 
   deleteForAccount(actor: ChatActor) {

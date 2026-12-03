@@ -42,7 +42,8 @@ export class ChatService {
   }
 
   async sendImage(conversationId: string, uid: string, input: SendImageInput) {
-    const { clientMessageId, text, path, size, contentType } = input;
+    const { path, size, contentType, ...message } = input;
+    const { clientMessageId, text } = message;
     await this.repository.requireRoomMember(conversationId, uid);
     const hash = createHash('sha256').update(
       JSON.stringify([conversationId, clientMessageId, uid, text]),
@@ -56,7 +57,7 @@ export class ChatService {
     );
     const image = { id: hash.digest('hex'), url: published.url, contentType, size };
     try {
-      const result = await this.send(conversationId, uid, { clientMessageId, text, image });
+      const result = await this.send(conversationId, uid, { ...message, image });
       if (result.duplicate) await rm(published.path, { force: true });
       return result;
     } catch (error) {
